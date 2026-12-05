@@ -74,6 +74,9 @@ volatile float pitch = 0.0f;   // тангаж
 volatile uint32_t i2c_errors = 0;   // сколько раз I2C сбоил
 volatile uint32_t tick = 0;
 
+volatile uint32_t uptime_ticks = 0;   // сколько тиков по 10 мс прошло с запуска
+volatile uint32_t overruns = 0;       // сколько раз main не успел
+
 volatile int16_t gx = 0;
 volatile int16_t gy = 0;
 volatile int16_t gz = 0;
@@ -306,7 +309,11 @@ void angles_update(void) {
 void TIM2_IRQHandler(void) {
 	if ((TIM2_SR & (1U << 0)) != 0) {
 		TIM2_SR &= ~(1U << 0);
+		if (tick == 1) {
+			overruns++;
+		}
 		tick = 1;
+		uptime_ticks++;
 	}
 }
 
@@ -384,6 +391,8 @@ int main(void) {
 
 	uart_send_string("MPU6050 ready\r\n");
 
+	uint32_t loop_count = 0;
+
 	while (1) {
 
 		while (tick == 0) {
@@ -455,30 +464,41 @@ int main(void) {
 		}
 
 		angles_update();
+		loop_count++;
 
-		// ---- ТЕЛЕМЕТРИЯ ----
-		uart_send_string("ax=");
-		uart_send_int(ax);
-		uart_send_string(" ay=");
-		uart_send_int(ay);
-		uart_send_string(" az=");
-		uart_send_int(az);
-		uart_send_string(" gx=");
-		uart_send_int(gx);
-		uart_send_string(" gy=");
-		uart_send_int(gy);
-		uart_send_string(" gz=");
-		uart_send_int(gz);
+		if (loop_count % 10 == 0) {
 
-		uart_send_string(" roll=");
-		uart_send_int((int32_t) roll);
+			uart_send_string("t=");
+			uart_send_int((int32_t) uptime_ticks);
+			uart_send_string(" ");
 
-		uart_send_string(" pitch=");
-		uart_send_int((int32_t) pitch);
+			// ---- ТЕЛЕМЕТРИЯ ----
+			uart_send_string("ax=");
+			uart_send_int(ax);
+			uart_send_string(" ay=");
+			uart_send_int(ay);
+			uart_send_string(" az=");
+			uart_send_int(az);
+			uart_send_string(" gx=");
+			uart_send_int(gx);
+			uart_send_string(" gy=");
+			uart_send_int(gy);
+			uart_send_string(" gz=");
+			uart_send_int(gz);
 
-		uart_send_string(" err=");
-		uart_send_int((int32_t) i2c_errors);
-		uart_send_string("\r\n");
+			uart_send_string(" roll=");
+			uart_send_int((int32_t) roll);
+
+			uart_send_string(" pitch=");
+			uart_send_int((int32_t) pitch);
+
+			uart_send_string(" ovr=");
+			uart_send_int((int32_t) overruns);
+
+			uart_send_string(" err=");
+			uart_send_int((int32_t) i2c_errors);
+			uart_send_string("\r\n");
+		}
 
 	}
 }
