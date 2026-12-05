@@ -34,6 +34,14 @@
 #define I2C1_CCR      (*(volatile uint32_t*)0x4000541CU)
 #define I2C1_TRISE    (*(volatile uint32_t*)0x40005420U)
 
+#define TIM2_CR1 (*(volatile uint32_t*)0x40000000U)
+#define TIM2_DIER (*(volatile uint32_t*)0x4000000CU)
+#define TIM2_SR (*(volatile uint32_t*)0x40000010U)
+#define TIM2_PSC (*(volatile uint32_t*)0x40000028U)
+#define TIM2_ARR (*(volatile uint32_t*)0x4000002CU)
+
+#define NVIC_ISER0 (*(volatile uint32_t*)0xE000E100U)
+
 #define MPU_ADDR        0x68U   // адрес датчика
 #define WHO_AM_I_REG    0x75U   // номер регистра «кто ты»
 #define PWR_MGMT_1_REG  0x6BU   // управление питанием
@@ -60,10 +68,11 @@ volatile int16_t ax = 0;
 volatile int16_t ay = 0;
 volatile int16_t az = 0;
 
-volatile float roll  = 0.0f;   // крен
+volatile float roll = 0.0f;   // крен
 volatile float pitch = 0.0f;   // тангаж
 
 volatile uint32_t i2c_errors = 0;   // сколько раз I2C сбоил
+volatile uint32_t tick = 0;
 
 volatile int16_t gx = 0;
 volatile int16_t gy = 0;
@@ -286,13 +295,19 @@ void i2c_recover(void) {
 	(void) i2c_write_reg(MPU_ADDR, PWR_MGMT_1_REG, 0x00U); // НОВОЕ: снова разбудить датчик
 }
 
+void angles_update(void) {
 
-void angles_update (void)
-{
+	roll = atan2f((float) ay, (float) az) * 57.2958f;
+	pitch = atan2f((float) -ax,
+			sqrtf((float) ay * (float) ay + (float) az * (float) az))
+			* 57.2958f;
+}
 
-	roll  = atan2f((float)ay,(float)az) * 57.2958f;
-			pitch = atan2f((float)-ax,
-					sqrtf((float) ay * (float) ay + (float) az * (float) az)) * 57.2958f;
+void TIM2_IRQHandler(void) {
+	if ((TIM2_SR & (1U << 0)) != 0) {
+		TIM2_SR &= ~(1U << 0);
+		tick = 1;
+	}
 }
 
 int main(void) {
@@ -302,6 +317,8 @@ int main(void) {
 	__asm volatile ("isb");
 
 	// такты
+
+	RCC_APB1ENR |= (1U << 0);    // TIM2
 	RCC_AHB1ENR |= (1U << 1);        // GPIOB
 	RCC_APB1ENR |= (1U << 21);       // I2C1
 
@@ -339,6 +356,13 @@ int main(void) {
 
 	i2c_init();
 
+	TIM2_PSC = 1599U;
+	TIM2_ARR = 99U;
+
+	TIM2_DIER |= (1U << 0);
+	NVIC_ISER0 |= (1U << 28);
+	TIM2_CR1 |= (1U << 0);
+
 	uint8_t who = 0;
 	int who_status = i2c_read_reg(MPU_ADDR, WHO_AM_I_REG, &who);
 
@@ -361,6 +385,12 @@ int main(void) {
 	uart_send_string("MPU6050 ready\r\n");
 
 	while (1) {
+
+		while (tick == 0) {
+
+		}
+		tick = 0;
+
 		// ---- X ----
 		uint8_t xh = 0;
 		uint8_t xl = 0;
@@ -424,8 +454,7 @@ int main(void) {
 			i2c_recover();
 		}
 
-
-	    angles_update();
+		angles_update();
 
 		// ---- ТЕЛЕМЕТРИЯ ----
 		uart_send_string("ax=");
@@ -447,16 +476,9 @@ int main(void) {
 		uart_send_string(" pitch=");
 		uart_send_int((int32_t) pitch);
 
-
-
-
-
-
 		uart_send_string(" err=");
 		uart_send_int((int32_t) i2c_errors);
 		uart_send_string("\r\n");
 
-		for (volatile uint32_t d = 0; d < 300000U; d++) {
-		}   // пауза: ~5-10 строк в секунду
 	}
 }
