@@ -42,6 +42,17 @@
 
 #define NVIC_ISER0 (*(volatile uint32_t*)0xE000E100U)
 
+// USART2: управление 3 (бит DMAT)
+#define USART2_CR3    (*(volatile uint32_t*)0x40004414U)
+
+// DMA1, Stream 6 (USART2_TX)
+#define DMA1_HISR     (*(volatile uint32_t*)0x40026004U)   // флаги потоков 4–7
+#define DMA1_HIFCR    (*(volatile uint32_t*)0x4002600CU)   // сброс флагов потоков 4–7
+#define DMA1_S6CR     (*(volatile uint32_t*)0x400260A0U)   // управление
+#define DMA1_S6NDTR   (*(volatile uint32_t*)0x400260A4U)   // сколько байт
+#define DMA1_S6PAR    (*(volatile uint32_t*)0x400260A8U)   // куда (периферия)
+#define DMA1_S6M0AR   (*(volatile uint32_t*)0x400260ACU)   // откуда (память)
+
 #define MPU_ADDR        0x68U   // адрес датчика
 #define WHO_AM_I_REG    0x75U   // номер регистра «кто ты»
 #define PWR_MGMT_1_REG  0x6BU   // управление питанием
@@ -64,6 +75,8 @@
 #define GYRO_ZOUT_H   0x47U
 #define GYRO_ZOUT_L    0x48U
 
+#define TX_BUF_SIZE 128
+
 volatile int16_t ax = 0;
 volatile int16_t ay = 0;
 volatile int16_t az = 0;
@@ -80,6 +93,9 @@ volatile uint32_t overruns = 0;       // сколько раз main не усп�
 volatile int16_t gx = 0;
 volatile int16_t gy = 0;
 volatile int16_t gz = 0;
+
+char tx_buf[TX_BUF_SIZE];
+uint32_t tx_len = 0;
 
 void uart_send_char(char c) {
 	while ((USART2_SR & (1U << 7)) == 0) {
@@ -307,6 +323,7 @@ void angles_update(void) {
 }
 
 void TIM2_IRQHandler(void) {
+
 	if ((TIM2_SR & (1U << 0)) != 0) {
 		TIM2_SR &= ~(1U << 0);
 		if (tick == 1) {
@@ -315,6 +332,62 @@ void TIM2_IRQHandler(void) {
 		tick = 1;
 		uptime_ticks++;
 	}
+}
+
+void buf_put_char(char a) {
+	if (tx_len < TX_BUF_SIZE) {
+		tx_buf[tx_len] = a;
+		tx_len++;
+	}
+}
+
+void buf_put_string(const char *b)
+
+{
+	while (*b != '\0') {
+		buf_put_char(*b);
+		b++;
+	}
+}
+
+void buf_put_int(int32_t c) {
+
+	if (c < 0) {
+		buf_put_char('-');
+		c = -c;
+	}
+	if (c == 0) {
+		buf_put_char('0');
+		return;
+	}
+	char buf[10];
+	uint32_t i = 0;
+
+	while (c > 0) {
+		buf[i] = '0' + (c % 10);   // последняя цифра → символ
+		c = c / 10;                // отрезать последнюю цифру
+		i++;
+	}
+
+	while (i > 0) {
+		i--;                       // сначала шаг назад
+		buf_put_char(buf[i]);    // потом отправить
+	}
+
+}
+
+void dma_send(void) {
+	DMA1_HIFCR = 0x003D0000U;
+	DMA1_S6M0AR = (uint32_t) tx_buf;
+	DMA1_S6NDTR = tx_len;
+	DMA1_S6CR |= (1U << 0);
+}
+
+int dma_busy(void) {
+	if ((DMA1_S6CR & (1U << 0)) != 0) {
+		return 1;
+	}
+	return 0;
 }
 
 int main(void) {
@@ -331,6 +404,8 @@ int main(void) {
 
 	RCC_AHB1ENR |= (1U << 0);    // GPIOA
 	RCC_APB1ENR |= (1U << 17);   // USART2
+
+	RCC_AHB1ENR |= (1U << 21); // DMA1
 
 	// PB8, PB9 → AF
 	GPIOB_MODER &= ~(3U << 16);
@@ -360,6 +435,13 @@ int main(void) {
 	USART2_BRR = 139U;            // 115200 бод
 	USART2_CR1 |= (1U << 3);      // TE: передатчик
 	USART2_CR1 |= (1U << 13);     // UE: включить USART2
+
+	USART2_CR3 |= (1U << 7);     // DMAT: USART2 принимает байты от DMA
+
+	DMA1_S6CR |= (4U << 25);
+	DMA1_S6CR |= (1U << 10);
+	DMA1_S6CR |= (1U << 6);
+	DMA1_S6PAR = 0x40004404U;    // куда: регистр данных USART2
 
 	i2c_init();
 
@@ -468,36 +550,39 @@ int main(void) {
 
 		if (loop_count % 10 == 0) {
 
-			uart_send_string("t=");
-			uart_send_int((int32_t) uptime_ticks);
-			uart_send_string(" ");
+			if (dma_busy() == 0) {
+				tx_len = 0;
 
-			// ---- ТЕЛЕМЕТРИЯ ----
-			uart_send_string("ax=");
-			uart_send_int(ax);
-			uart_send_string(" ay=");
-			uart_send_int(ay);
-			uart_send_string(" az=");
-			uart_send_int(az);
-			uart_send_string(" gx=");
-			uart_send_int(gx);
-			uart_send_string(" gy=");
-			uart_send_int(gy);
-			uart_send_string(" gz=");
-			uart_send_int(gz);
+				buf_put_string("t=");
+				buf_put_int((int32_t) uptime_ticks);
 
-			uart_send_string(" roll=");
-			uart_send_int((int32_t) roll);
+				// ---- ТЕЛЕМЕТРИЯ ----
+				buf_put_string(" ax=");
+				buf_put_int(ax);
+				buf_put_string(" ay=");
+				buf_put_int(ay);
+				buf_put_string(" az=");
+				buf_put_int(az);
+				buf_put_string(" gx=");
+				buf_put_int(gx);
+				buf_put_string(" gy=");
+				buf_put_int(gy);
+				buf_put_string(" gz=");
+				buf_put_int(gz);
 
-			uart_send_string(" pitch=");
-			uart_send_int((int32_t) pitch);
+				buf_put_string(" roll=");
+				buf_put_int((int32_t) roll);
+				buf_put_string(" pitch=");
+				buf_put_int((int32_t) pitch);
 
-			uart_send_string(" ovr=");
-			uart_send_int((int32_t) overruns);
+				buf_put_string(" ovr=");
+				buf_put_int((int32_t) overruns);
+				buf_put_string(" err=");
+				buf_put_int((int32_t) i2c_errors);
+				buf_put_string("\r\n");
 
-			uart_send_string(" err=");
-			uart_send_int((int32_t) i2c_errors);
-			uart_send_string("\r\n");
+				dma_send(); // отдать строку «грузчику» и идти дальше
+			}
 		}
 
 	}
